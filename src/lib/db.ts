@@ -304,6 +304,14 @@ function initializeDatabase() {
     // AI configuration was removed; drop the old table (also deletes any stored API key).
     runMigration(`DROP TABLE IF EXISTS ai_config;`, "Dropped legacy 'ai_config' table");
 
+    // Scheduled report delivery columns
+    for (const col of [
+        "send_time TEXT DEFAULT '06:00'", "last_error TEXT", "last_occurrence TEXT",
+        "attempt_date TEXT", "attempts INTEGER DEFAULT 0", "locked_until TEXT",
+    ]) {
+        runMigration(`ALTER TABLE report_schedules ADD COLUMN ${col};`, `Added '${col.split(' ')[0]}' to 'report_schedules'`);
+    }
+
     // Migrate existing base64 blobs from DB columns to disk files (runs once)
     try { migrateBase64ToFiles(db); } catch (e: any) { console.error('Migration warning (base64->files):', e.message); }
 
