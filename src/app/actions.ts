@@ -11,6 +11,7 @@ import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { isSameDay } from 'date-fns';
 import { requireAuth, requireAdmin, requireManager } from '@/lib/auth-guard';
 import { getFullName } from '@/lib/utils';
+import { SCHEDULABLE_REPORT_TYPES, DEFAULT_SEND_TIME, isValidSendTime, isValidEmail, resolveScheduleDateRange } from '@/lib/report-schedule-utils';
 import {
     saveTemplate as saveTemplateFile, readTemplate, templateExists,
     savePdf, readPdf, pdfExists, deletePdf,
@@ -1235,6 +1236,7 @@ export type ReportSchedule = {
     recipient_emails: string; subject_template: string; body_template: string;
     date_range_type: string; group_filter: string | null; created_by: string;
     created_at: string; last_sent_at: string | null; is_active: number;
+    send_time: string | null; last_error: string | null;
 };
 
 function ensureReportSchedulesTable(db: ReturnType<typeof getDb>) {
@@ -1243,7 +1245,8 @@ function ensureReportSchedulesTable(db: ReturnType<typeof getDb>) {
         day_of_week INTEGER, day_of_month INTEGER, scheduled_date TEXT,
         recipient_emails TEXT NOT NULL, subject_template TEXT NOT NULL, body_template TEXT NOT NULL,
         date_range_type TEXT NOT NULL, group_filter TEXT, created_by TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')), last_sent_at TEXT, is_active INTEGER NOT NULL DEFAULT 1)`);
+        created_at TEXT NOT NULL DEFAULT (datetime('now')), last_sent_at TEXT, is_active INTEGER NOT NULL DEFAULT 1,
+        send_time TEXT DEFAULT '06:00', last_error TEXT, last_occurrence TEXT, attempt_date TEXT, attempts INTEGER DEFAULT 0, locked_until TEXT)`);
 }
 
 export async function getReportSchedules(): Promise<{ success: boolean; schedules?: ReportSchedule[]; error?: string }> {
@@ -1251,21 +1254,69 @@ export async function getReportSchedules(): Promise<{ success: boolean; schedule
     catch (error) { return { success: false, error: (error as Error).message }; }
 }
 
-export async function saveReportSchedule(data: Omit<ReportSchedule, 'id' | 'created_at' | 'last_sent_at'>): Promise<{ success: boolean; id?: string; error?: string }> {
+const SCHEDULE_EDITABLE_FIELDS = ['name', 'is_active', 'recipient_emails', 'subject_template', 'body_template', 'frequency', 'day_of_week', 'day_of_month', 'scheduled_date', 'date_range_type', 'group_filter', 'report_type', 'send_time'] as const;
+
+/** Validates a (merged) schedule definition. Returns an error message or null. */
+function validateReportSchedule(d: Record<string, any>): string | null {
+    if (!d.name || !String(d.name).trim()) return 'Schedule name is required.';
+    if (!(SCHEDULABLE_REPORT_TYPES as readonly string[]).includes(d.report_type)) return 'Only Attendance Sheet, Regular Work Schedule and Work Extension Summary can be scheduled.';
+    if (!['daily', 'weekly', 'monthly', 'once'].includes(d.frequency)) return 'Invalid frequency.';
+    if (!isValidSendTime(d.send_time ?? DEFAULT_SEND_TIME)) return 'Send time must be HH:mm (24-hour).';
+    if (d.frequency === 'weekly' && !(Number.isInteger(d.day_of_week) && d.day_of_week >= 0 && d.day_of_week <= 6)) return 'Choose a day of the week.';
+    if (d.frequency === 'monthly' && !(Number.isInteger(d.day_of_month) && d.day_of_month >= 1 && d.day_of_month <= 31)) return 'Choose a day of the month (1-31).';
+    if (d.frequency === 'once' && !/^\d{4}-\d{2}-\d{2}/.test(String(d.scheduled_date ?? ''))) return 'Choose the date to send.';
+    if (!resolveScheduleDateRange(d.date_range_type)) return 'Invalid date range.';
+    if (d.report_type === 'attendance' && !['current-week', 'previous-week'].includes(d.date_range_type)) return 'Attendance Sheet must use a weekly date range.';
+    let emails: unknown;
+    try { emails = JSON.parse(d.recipient_emails); } catch { return 'Recipients are invalid.'; }
+    if (!Array.isArray(emails) || emails.length === 0) return 'Add at least one recipient.';
+    const bad = emails.find((e: unknown) => typeof e !== 'string' || !isValidEmail(e.trim()));
+    if (bad !== undefined) return `Invalid email address: ${String(bad)}`;
+    return null;
+}
+
+export async function saveReportSchedule(data: Omit<ReportSchedule, 'id' | 'created_at' | 'last_sent_at' | 'last_error' | 'send_time'> & { send_time?: string | null }): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
-        await requireAdmin(); const db = getDb(); ensureReportSchedulesTable(db);
+        const user = await requireAdmin(); const db = getDb()!; ensureReportSchedulesTable(db);
+        const sendTime = data.send_time || DEFAULT_SEND_TIME;
+        const invalid = validateReportSchedule({ ...data, send_time: sendTime });
+        if (invalid) return { success: false, error: invalid };
         const id = crypto.randomUUID();
-        db.prepare(`INSERT INTO report_schedules (id,name,report_type,frequency,day_of_week,day_of_month,scheduled_date,recipient_emails,subject_template,body_template,date_range_type,group_filter,created_by,is_active) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(id, data.name, data.report_type, data.frequency, data.day_of_week ?? null, data.day_of_month ?? null, data.scheduled_date ?? null, data.recipient_emails, data.subject_template, data.body_template, data.date_range_type, data.group_filter ?? null, data.created_by, data.is_active);
+        db.prepare(`INSERT INTO report_schedules (id,name,report_type,frequency,day_of_week,day_of_month,scheduled_date,recipient_emails,subject_template,body_template,date_range_type,group_filter,created_by,is_active,send_time) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(id, data.name.trim(), data.report_type, data.frequency, data.day_of_week ?? null, data.day_of_month ?? null, data.scheduled_date ?? null, data.recipient_emails, data.subject_template, data.body_template, data.date_range_type, data.group_filter ?? null, (user as any)?.id ?? data.created_by, data.is_active, sendTime);
         return { success: true, id };
     } catch (error) { return { success: false, error: (error as Error).message }; }
 }
 
-export async function updateReportSchedule(id: string, data: Partial<Pick<ReportSchedule, 'name' | 'is_active' | 'recipient_emails' | 'subject_template' | 'body_template' | 'frequency' | 'day_of_week' | 'day_of_month' | 'scheduled_date' | 'date_range_type' | 'group_filter' | 'report_type'>>): Promise<{ success: boolean; error?: string }> {
+export async function updateReportSchedule(id: string, data: Partial<Pick<ReportSchedule, typeof SCHEDULE_EDITABLE_FIELDS[number]>>): Promise<{ success: boolean; error?: string }> {
     try {
-        await requireAdmin(); const db = getDb();
-        db.prepare(`UPDATE report_schedules SET ${Object.keys(data).map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(data), id);
+        await requireAdmin(); const db = getDb()!; ensureReportSchedulesTable(db);
+        const keys = Object.keys(data).filter((k): k is typeof SCHEDULE_EDITABLE_FIELDS[number] => (SCHEDULE_EDITABLE_FIELDS as readonly string[]).includes(k));
+        if (keys.length === 0) return { success: false, error: 'Nothing to update.' };
+        const existing = db.prepare('SELECT * FROM report_schedules WHERE id = ?').get(id) as any;
+        if (!existing) return { success: false, error: 'Schedule not found.' };
+        const merged = { ...existing, ...Object.fromEntries(keys.map(k => [k, (data as any)[k]])) };
+        const invalid = validateReportSchedule(merged);
+        if (invalid) return { success: false, error: invalid };
+        // Any edit clears retry state; re-enabling a one-time schedule lets it fire again.
+        const extra = ['attempts = 0', 'locked_until = NULL', 'last_error = NULL'];
+        if (merged.frequency === 'once' && (merged.is_active === 1 || keys.includes('scheduled_date'))) extra.push('last_occurrence = NULL');
+        db.prepare(`UPDATE report_schedules SET ${[...keys.map(k => `${k} = ?`), ...extra].join(', ')} WHERE id = ?`).run(...keys.map(k => (data as any)[k]), id);
         return { success: true };
+    } catch (error) { return { success: false, error: (error as Error).message }; }
+}
+
+export async function getReportScheduleTimeZone(): Promise<{ success: boolean; timeZone?: string }> {
+    try { await requireAdmin(); const { getReportTimeZone } = await import('@/lib/report-scheduler'); return { success: true, timeZone: getReportTimeZone() }; }
+    catch { return { success: false }; }
+}
+
+/** "Send now" — emails the report immediately as a test. Does not use up the schedule's next real send. */
+export async function runReportScheduleNow(id: string): Promise<{ success: boolean; error?: string; attachments?: number }> {
+    try {
+        await requireAdmin();
+        const { sendScheduleNow } = await import('@/lib/report-scheduler');
+        return await sendScheduleNow(id);
     } catch (error) { return { success: false, error: (error as Error).message }; }
 }
 

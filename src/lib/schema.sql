@@ -270,5 +270,11 @@ CREATE TABLE IF NOT EXISTS report_schedules (
     created_by TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_sent_at TEXT,
-    is_active INTEGER NOT NULL DEFAULT 1
+    is_active INTEGER NOT NULL DEFAULT 1,
+    send_time TEXT DEFAULT '06:00',  -- HH:mm in REPORT_TIMEZONE
+    last_error TEXT,
+    last_occurrence TEXT,        -- YYYY-MM-DD of the last successfully sent occurrence
+    attempt_date TEXT,           -- YYYY-MM-DD occurrence currently being attempted
+    attempts INTEGER DEFAULT 0,
+    locked_until TEXT            -- ISO UTC; claim lease / retry backoff
 );

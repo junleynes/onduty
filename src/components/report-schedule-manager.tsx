@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { startOfWeek, endOfWeek, startOfMonth, endOfMonth, subWeeks, subMonths, format as fmtDate, addDays } from 'date-fns';
+import { format as fmtDate } from 'date-fns';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,53 +12,13 @@ import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { useToast } from '@/hooks/use-toast';
-import { Plus, Trash2, CalendarClock, Loader2, Mail, Clock } from 'lucide-react';
-import { getReportSchedules, saveReportSchedule, updateReportSchedule, deleteReportSchedule } from '@/app/actions';
+import { Plus, Trash2, CalendarClock, Loader2, Mail, Clock, Send, AlertTriangle } from 'lucide-react';
+import { getReportSchedules, saveReportSchedule, updateReportSchedule, deleteReportSchedule, runReportScheduleNow, getReportScheduleTimeZone } from '@/app/actions';
+import { resolveScheduleDateRange, SCHEDULABLE_REPORT_TYPES, REPORT_TYPE_LABELS, DEFAULT_SEND_TIME, isValidSendTime, isValidEmail } from '@/lib/report-schedule-utils';
 import type { ReportSchedule } from '@/app/actions';
 import type { Employee } from '@/types';
 
-// Resolves a date_range_type string into actual { from, to } dates based on today
-function resolveScheduleDateRange(type: string): { from: Date; to: Date } | null {
-    const today = new Date();
-    switch (type) {
-        case 'current-week': {
-            const from = startOfWeek(today, { weekStartsOn: 1 });
-            const to   = endOfWeek(today,   { weekStartsOn: 1 });
-            return { from, to };
-        }
-        case 'previous-week': {
-            const prev = subWeeks(today, 1);
-            const from = startOfWeek(prev, { weekStartsOn: 1 });
-            const to   = endOfWeek(prev,   { weekStartsOn: 1 });
-            return { from, to };
-        }
-        case 'current-month': {
-            return { from: startOfMonth(today), to: endOfMonth(today) };
-        }
-        case 'previous-month': {
-            const prev = subMonths(today, 1);
-            return { from: startOfMonth(prev), to: endOfMonth(prev) };
-        }
-        case 'semi-monthly': {
-            const day = today.getDate();
-            if (day <= 15) {
-                return { from: startOfMonth(today), to: new Date(today.getFullYear(), today.getMonth(), 15) };
-            } else {
-                return { from: new Date(today.getFullYear(), today.getMonth(), 16), to: endOfMonth(today) };
-            }
-        }
-        default: return null;
-    }
-}
-
-
-const REPORT_TYPES = [
-    { value: 'workSchedule',   label: 'Regular Work Schedule' },
-    { value: 'attendance',     label: 'Attendance Sheet' },
-    { value: 'userSummary',    label: 'User Summary' },
-    { value: 'tardy',          label: 'Cumulative Tardy Report' },
-    { value: 'workExtension',  label: 'Work Extension Summary' },
-] as const;
+const REPORT_TYPES = SCHEDULABLE_REPORT_TYPES.map(value => ({ value, label: REPORT_TYPE_LABELS[value] }));
 
 const FREQUENCY_OPTIONS = [
     { value: 'daily',   label: 'Daily' },
@@ -96,6 +56,7 @@ type FormState = {
     body_template: string;
     date_range_type: string;
     group_filter: string;
+    send_time: string;
 };
 
 const EMPTY_FORM: FormState = {
@@ -110,6 +71,7 @@ const EMPTY_FORM: FormState = {
     body_template: 'Please find the automated report attached.\n\nReport: {{report_name}}\nPeriod: {{date_range}}\n\nThis report was sent automatically by OnDuty.',
     date_range_type: 'previous-week',
     group_filter: '__all__',
+    send_time: DEFAULT_SEND_TIME,
 };
 
 export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }: Props) {
@@ -120,6 +82,8 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
     const [form, setForm] = useState<FormState>(EMPTY_FORM);
     const [saving, setSaving] = useState(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
+    const [sendingId, setSendingId] = useState<string | null>(null);
+    const [timeZone, setTimeZone] = useState('');
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -129,13 +93,24 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
     }, []);
 
     useEffect(() => { if (isOpen) load(); }, [isOpen, load]);
+    useEffect(() => { if (isOpen && !timeZone) getReportScheduleTimeZone().then(r => { if (r.success && r.timeZone) setTimeZone(r.timeZone); }); }, [isOpen, timeZone]);
 
-    const set = (k: keyof FormState, v: string) => setForm(f => ({ ...f, [k]: v }));
+    const WEEKLY_RANGES = ['current-week', 'previous-week'];
+    const set = (k: keyof FormState, v: string) => setForm(f => {
+        const next = { ...f, [k]: v };
+        // Attendance Sheet has 7 day columns → weekly ranges only
+        if (next.report_type === 'attendance' && !WEEKLY_RANGES.includes(next.date_range_type)) next.date_range_type = 'previous-week';
+        return next;
+    });
+    const rangeOptions = form.report_type === 'attendance' ? DATE_RANGE_OPTIONS.filter(o => WEEKLY_RANGES.includes(o.value)) : DATE_RANGE_OPTIONS;
 
     const handleSave = async () => {
         if (!form.name.trim()) { toast({ variant: 'destructive', title: 'Name required' }); return; }
         const emails = form.recipient_emails.split(/[,;\n]+/).map(e => e.trim()).filter(Boolean);
         if (!emails.length) { toast({ variant: 'destructive', title: 'At least one recipient email required' }); return; }
+        const badEmail = emails.find(e => !isValidEmail(e));
+        if (badEmail) { toast({ variant: 'destructive', title: 'Invalid email address', description: badEmail }); return; }
+        if (!isValidSendTime(form.send_time)) { toast({ variant: 'destructive', title: 'Send time required' }); return; }
         if (form.frequency === 'once' && !form.scheduled_date) { toast({ variant: 'destructive', title: 'Date required for one-time schedule' }); return; }
 
         setSaving(true);
@@ -153,6 +128,7 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
             group_filter: form.group_filter === '__all__' ? null : form.group_filter,
             created_by: currentUser.id,
             is_active: 1,
+            send_time: form.send_time,
         };
         const r = await saveReportSchedule(payload);
         setSaving(false);
@@ -185,6 +161,14 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
         setDeletingId(null);
     };
 
+    const handleSendNow = async (s: ReportSchedule) => {
+        setSendingId(s.id);
+        const r = await runReportScheduleNow(s.id);
+        setSendingId(null);
+        if (r.success) toast({ title: 'Test email sent', description: `"${s.name}" was emailed to its recipients (${r.attachments} file${r.attachments === 1 ? '' : 's'}). The regular schedule is unaffected.` });
+        else toast({ variant: 'destructive', title: 'Send failed', description: r.error });
+    };
+
     const frequencyLabel = (s: ReportSchedule) => {
         if (s.frequency === 'daily') return 'Every day';
         if (s.frequency === 'weekly') return `Every ${DAY_NAMES[s.day_of_week ?? 1]}`;
@@ -215,6 +199,7 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
                             {schedules.map(s => {
                                 const emails: string[] = JSON.parse(s.recipient_emails || '[]');
                                 const rLabel = REPORT_TYPES.find(r => r.value === s.report_type)?.label ?? s.report_type;
+                                const unsupported = !REPORT_TYPES.some(r => r.value === s.report_type);
                                 return (
                                     <div key={s.id} className="border rounded-lg p-3 flex items-start gap-3">
                                         <Switch checked={!!s.is_active} onCheckedChange={() => handleToggle(s.id, s.is_active)} className="mt-0.5 shrink-0" />
@@ -223,7 +208,8 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
                                                 <p className="font-medium text-sm truncate">{s.name}</p>
                                                 <Badge variant={s.is_active ? 'default' : 'secondary'} className="text-xs">{s.is_active ? 'Active' : 'Paused'}</Badge>
                                             </div>
-                                            <p className="text-xs text-muted-foreground mt-0.5">{rLabel} · {frequencyLabel(s)}</p>
+                                            <p className="text-xs text-muted-foreground mt-0.5">{rLabel} · {frequencyLabel(s)} at {s.send_time || DEFAULT_SEND_TIME}{timeZone ? ` (${timeZone})` : ''}</p>
+                                            {unsupported && <p className="text-xs text-amber-600 mt-1 flex items-center gap-1"><AlertTriangle className="h-3 w-3" />This report type can no longer be sent automatically. Delete this schedule.</p>}
                                             <div className="flex items-center gap-1 mt-1 flex-wrap">
                                                 <Mail className="h-3 w-3 text-muted-foreground" />
                                                 {emails.map(e => <span key={e} className="text-xs bg-muted px-1.5 py-0.5 rounded">{e}</span>)}
@@ -233,8 +219,12 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
                                                 if (r) return <p className="text-xs text-muted-foreground">Report data: <span className="font-medium">{fmtDate(r.from, 'MMM d')} – {fmtDate(r.to, 'MMM d, yyyy')}</span></p>;
                                                 return null;
                                             })()}
-                                            {s.last_sent_at && <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1"><Clock className="h-3 w-3" />Last sent {new Date(s.last_sent_at).toLocaleDateString()}</p>}
+                                            {s.last_sent_at && <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1"><Clock className="h-3 w-3" />Last sent {new Date(s.last_sent_at).toLocaleString()}</p>}
+                                            {s.last_error && <p className="text-xs text-destructive mt-1 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" /><span>Last attempt failed: {s.last_error}</span></p>}
                                         </div>
+                                        <Button variant="ghost" size="icon" className="h-8 w-8 shrink-0" title="Send a test email now" disabled={sendingId === s.id || unsupported} onClick={() => handleSendNow(s)}>
+                                            {sendingId === s.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                                        </Button>
                                         <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive shrink-0" disabled={deletingId === s.id} onClick={() => handleDelete(s.id)}>
                                             {deletingId === s.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                                         </Button>
@@ -295,8 +285,8 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
 
                                     {form.frequency === 'monthly' && (
                                         <div className="space-y-1">
-                                            <Label className="text-xs">Day of month (1–28)</Label>
-                                            <Input type="number" min={1} max={28} value={form.day_of_month} onChange={e => set('day_of_month', e.target.value)} />
+                                            <Label className="text-xs">Day of month (1–31)</Label>
+                                            <Input type="number" min={1} max={31} value={form.day_of_month} onChange={e => set('day_of_month', e.target.value)} />
                                         </div>
                                     )}
 
@@ -308,10 +298,16 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
                                     )}
 
                                     <div className="space-y-1">
+                                        <Label className="text-xs">Send time{timeZone ? ` (${timeZone})` : ''}</Label>
+                                        <Input type="time" value={form.send_time} onChange={e => set('send_time', e.target.value)} />
+                                        {form.frequency === 'monthly' && <p className="text-xs text-muted-foreground">Day 29–31 is sent on the last day of shorter months.</p>}
+                                    </div>
+
+                                    <div className="space-y-1">
                                         <Label className="text-xs">Report data range</Label>
                                         <Select value={form.date_range_type} onValueChange={v => set('date_range_type', v)}>
                                             <SelectTrigger><SelectValue /></SelectTrigger>
-                                            <SelectContent>{DATE_RANGE_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
+                                            <SelectContent>{rangeOptions.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}</SelectContent>
                                         </Select>
                                         {(() => {
                                             const r = resolveScheduleDateRange(form.date_range_type);
@@ -326,7 +322,7 @@ export function ReportScheduleManager({ isOpen, setIsOpen, currentUser, groups }
                                     </div>
 
                                     <div className="space-y-1 sm:col-span-2">
-                                        <Label className="text-xs">Email Subject <span className="text-muted-foreground">(use &#123;&#123;report_name&#125;&#125;, &#123;&#123;date_range&#125;&#125;)</span></Label>
+                                        <Label className="text-xs">Email Subject <span className="text-muted-foreground">(use &#123;&#123;report_name&#125;&#125;, &#123;&#123;date_range&#125;&#125;, &#123;&#123;group&#125;&#125;)</span></Label>
                                         <Input value={form.subject_template} onChange={e => set('subject_template', e.target.value)} />
                                     </div>
 

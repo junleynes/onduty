@@ -198,6 +198,15 @@ service user (`User=onduty` above); the app logs `Upload directory: <path>` at s
 (`sudo mv uploads /var/lib/onduty/ && sudo chown -R onduty:onduty /var/lib/onduty`). Back up
 `local.db` and this folder together.
 
+**Automatic report sending:** Reports → *Automatic Sending* (admin) schedules the Attendance Sheet,
+Regular Work Schedule and Work Extension Summary to be emailed as the same Excel files the Reports
+screen produces. The scheduler runs inside the app (checks every minute, logs `[report-scheduler]`),
+so it needs the service running, SMTP configured (Settings) and the matching template uploaded.
+Send times use `REPORT_TIMEZONE` (IANA name, default `Asia/Manila`) regardless of the server's own
+time zone, e.g. `REPORT_TIMEZONE=Asia/Manila` in `.env`. A schedule missed because the server was down
+still sends later the same day; failures retry every 10 minutes (3 tries/day) and show on the schedule.
+Set `DISABLE_REPORT_SCHEDULER=1` to turn the runner off (for example on a second instance).
+
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable onduty
