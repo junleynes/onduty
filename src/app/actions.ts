@@ -11,6 +11,7 @@ import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { isSameDay } from 'date-fns';
 import { requireAuth, requireAdmin, requireManager } from '@/lib/auth-guard';
 import { getFullName } from '@/lib/utils';
+import { configuredBaseUrl, emailResetLink } from '@/lib/password-emails';
 import { SCHEDULABLE_REPORT_TYPES, DEFAULT_SEND_TIME, isValidSendTime, isValidEmail, resolveScheduleDateRange } from '@/lib/report-schedule-utils';
 import {
     saveTemplate as saveTemplateFile, readTemplate, templateExists,
@@ -780,43 +781,45 @@ export async function generateOffsetPdf(leaveRequest: Leave, clientWeRequest?: L
 }
 
 
-export async function sendPasswordResetLink(email: string, origin: string, smtpSettings: SmtpSettings): Promise<{ success: boolean; error?: string }> {
-    const db = getDb();
+/** Public "Forgot password". Takes only the email: link address and SMTP come from the server. */
+export async function sendPasswordResetLink(email: string): Promise<{ success: boolean; error?: string }> {
     try {
-        const employee = db.prepare('SELECT * FROM employees WHERE email = ?').get(email) as Employee | undefined;
-        if (!employee) {
-            return { success: true };
-        }
-
-        const token = crypto.randomBytes(32).toString('hex'); // FIX #3: cryptographically secure token
-        const expiresAt = new Date(Date.now() + 3600000); 
-
-        db.prepare('INSERT INTO password_reset_tokens (token, employeeId, expiresAt) VALUES (?, ?, ?)')
-          .run(token, employee.id, expiresAt.toISOString());
-
-        const resetLink = `${origin}/reset-password?token=${token}`;
-
-        const subject = 'Password Reset Request for OnDuty';
-        const htmlBody = `
-            <p>Hello ${employee.firstName},</p>
-            <p>You requested a password reset. Please click the link below to set a new password:</p>
-            <p><a href="${resetLink}">Reset Password</a></p>
-            <p>If you did not request this, please ignore this email. This link is valid for one hour.</p>
-        `;
-
-        return await sendEmail({ to: email, subject, htmlBody }, smtpSettings);
+        const baseUrl = configuredBaseUrl();
+        if (!baseUrl) return { success: false, error: 'Password reset by email is not set up. Ask your administrator.' };
+        const key = `reset:${String(email).toLowerCase().trim()}`;
+        if (isLocked(key)) return { success: true };
+        trackFailed(key); // limits repeat requests for one address
+        const employee = getDb()!.prepare('SELECT id, firstName, email FROM employees WHERE lower(email) = lower(?)').get(String(email).trim()) as any;
+        // Same answer whether or not the account exists, and do not wait on SMTP (timing).
+        if (employee) void emailResetLink(employee, baseUrl, 1).catch(e => console.error('Password reset email failed:', e));
+        return { success: true };
     } catch (error) {
         console.error('Password reset request failed:', error);
+        return { success: false, error: 'Could not process the request.' };
+    }
+}
+
+/** Admin: email a user a one-time link to set their own password. */
+export async function adminSendResetLink(employeeId: string, origin: string): Promise<{ success: boolean; error?: string }> {
+    try {
+        await requireAdmin();
+        const employee = getDb()!.prepare('SELECT id, firstName, email FROM employees WHERE id = ?').get(employeeId) as any;
+        if (!employee?.email) return { success: false, error: 'This user has no email address.' };
+        await emailResetLink(employee, configuredBaseUrl() ?? origin, 24);
+        try { await logAudit({ action: 'password.reset_link_sent', targetType: 'employee', targetId: employeeId, targetName: employee.firstName, detail: 'Admin emailed a password reset link' }); } catch { /* never block */ }
+        return { success: true };
+    } catch (error) {
         return { success: false, error: (error as Error).message };
     }
 }
 
 export async function sendActivationLink(employeeId: string, origin: string, smtpSettings: SmtpSettings): Promise<{ success: boolean; error?: string }> {
+    try { await requireAdmin(); } catch (e) { return { success: false, error: (e as Error).message }; }
     const db = getDb();
     try {
         const employee = db.prepare('SELECT * FROM employees WHERE id = ?').get(employeeId) as Employee | undefined;
         if (!employee) {
-            return { success: true, error: 'Employee not found.' };
+            return { success: false, error: 'Employee not found.' };
         }
 
         const token = crypto.randomBytes(32).toString('hex'); // FIX #3: cryptographically secure token
@@ -883,7 +886,7 @@ export async function resetPasswordWithToken(token: string, newPassword: string)
         }
 
         const hashedPassword = await bcrypt.hash(newPassword, 10);
-        db.prepare('UPDATE employees SET password = ? WHERE id = ?').run(hashedPassword, tokenRecord.employeeId);
+        db.prepare('UPDATE employees SET password = ?, mustChangePassword = 0 WHERE id = ?').run(hashedPassword, tokenRecord.employeeId);
         db.prepare('DELETE FROM password_reset_tokens WHERE token = ?').run(token);
 
         return { success: true };

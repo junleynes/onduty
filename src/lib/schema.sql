@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS employees (
     department TEXT,
     totpSecret TEXT,
     totpEnabled INTEGER NOT NULL DEFAULT 0,
+    mustChangePassword INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY(reportsTo) REFERENCES employees(id) ON DELETE SET NULL,
     FOREIGN KEY("group") REFERENCES groups(name) ON DELETE SET NULL
 );

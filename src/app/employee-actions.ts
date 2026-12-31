@@ -170,14 +170,26 @@ export async function addEmployee(employeeData: Partial<Employee>): Promise<{ su
     }
 }
 
-export async function updatePassword(employeeId: string, newPassword: string): Promise<{ success: boolean; error?: string }> {
-    try { await requireAuth(); } catch (e) { return { success: false, error: (e as Error).message }; }
+/**
+ * Sets a password. Users may change their own; only admins may set someone else's.
+ * A password set by someone else is temporary: the user must change it at next sign-in.
+ */
+export async function updatePassword(
+    employeeId: string,
+    newPassword: string,
+    options: { emailUser?: boolean; origin?: string } = {},
+): Promise<{ success: boolean; error?: string; emailError?: string }> {
+    let actor;
+    try { actor = await requireAuth(); } catch (e) { return { success: false, error: (e as Error).message }; }
     if (!employeeId) return { success: false, error: 'Employee ID is required.' };
+    const isSelf = actor.id === employeeId;
+    if (!isSelf && actor.role !== 'admin') return { success: false, error: 'Only an administrator can reset another user\'s password.' };
     const { validatePassword } = await import('@/lib/password-rules');
     const { valid, errors } = validatePassword(newPassword);
     if (!valid) return { success: false, error: errors[0] };
+    const password = newPassword.trim();
 
-    const db = getDb();
+    const db = getDb()!;
     try {
         // Ensure admin exists in DB
         if (employeeId === 'emp-admin-01') {
@@ -188,18 +200,31 @@ export async function updatePassword(employeeId: string, newPassword: string): P
             }
         }
 
-        const hashed = await bcrypt.hash(newPassword.trim(), 10);
-        const result = db.prepare('UPDATE employees SET password = ? WHERE id = ?').run(hashed, employeeId);
+        const current = db.prepare('SELECT password FROM employees WHERE id = ?').get(employeeId) as { password: string | null } | undefined;
+        if (!current) return { success: false, error: 'Employee not found.' };
+        if (isSelf && current.password?.startsWith('$2') && await bcrypt.compare(password, current.password)) {
+            return { success: false, error: 'Choose a password different from your current one.' };
+        }
 
-        if (result.changes === 0) return { success: false, error: 'Employee not found.' };
+        const hashed = await bcrypt.hash(password, 10);
+        db.prepare('UPDATE employees SET password = ?, mustChangePassword = ? WHERE id = ?').run(hashed, isSelf ? 0 : 1, employeeId);
+        db.prepare('DELETE FROM password_reset_tokens WHERE employeeId = ?').run(employeeId);
 
-        // Audit log
+        const target = db.prepare('SELECT id, firstName, lastName, email FROM employees WHERE id = ?').get(employeeId) as any;
         try {
             const { logAudit } = await import('@/app/actions');
-            const target = db.prepare('SELECT firstName, lastName FROM employees WHERE id = ?').get(employeeId) as any;
-            await logAudit({ action: 'password.admin_reset', targetType: 'employee', targetId: employeeId, targetName: target ? `${target.firstName} ${target.lastName}` : employeeId, detail: 'Admin reset password for employee' });
+            await logAudit({ action: isSelf ? 'password.changed' : 'password.admin_reset', targetType: 'employee', targetId: employeeId, targetName: `${target.firstName} ${target.lastName}`, detail: isSelf ? 'User changed own password' : 'Admin reset password for employee' });
         } catch { /* never block */ }
 
+        if (options.emailUser && !isSelf) {
+            if (!target.email) return { success: true, emailError: 'This user has no email address.' };
+            try {
+                const { emailTemporaryPassword, configuredBaseUrl } = await import('@/lib/password-emails');
+                await emailTemporaryPassword(target, password, configuredBaseUrl() ?? options.origin ?? null);
+            } catch (e) {
+                return { success: true, emailError: (e as Error).message };
+            }
+        }
         return { success: true };
     } catch (error) {
         return { success: false, error: (error as Error).message };
@@ -268,6 +293,12 @@ export async function updateEmployee(employeeData: Partial<Employee>): Promise<{
         // Auto-create group if it doesn't exist (prevents FK constraint failure)
         if (updatedEmployee.group) {
             db.prepare(`INSERT INTO groups (name) VALUES (?) ON CONFLICT(name) DO NOTHING`).run(updatedEmployee.group);
+        }
+
+        // A password typed into the Edit dialog for someone else is also temporary.
+        if (data.password && data.password.trim() !== '') {
+            const actor = await requireAuth();
+            db!.prepare('UPDATE employees SET mustChangePassword = ? WHERE id = ?').run(actor.id === data.id ? 0 : 1, data.id);
         }
 
         const stmt = db.prepare(`

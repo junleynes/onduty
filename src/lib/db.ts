@@ -304,6 +304,8 @@ function initializeDatabase() {
     // AI configuration was removed; drop the old table (also deletes any stored API key).
     runMigration(`DROP TABLE IF EXISTS ai_config;`, "Dropped legacy 'ai_config' table");
 
+    runMigration(`ALTER TABLE employees ADD COLUMN mustChangePassword INTEGER NOT NULL DEFAULT 0;`, "Added 'mustChangePassword' to 'employees'");
+
     // Scheduled report delivery columns
     for (const col of [
         "send_time TEXT DEFAULT '06:00'", "last_error TEXT", "last_occurrence TEXT",
