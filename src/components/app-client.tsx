@@ -16,6 +16,7 @@ import { addEmployee, updateEmployee } from '@/app/employee-actions';
 import { saveTemplate } from '@/app/actions';
 import { useToast } from '@/hooks/use-toast';
 import { v4 as uuidv4 } from 'uuid';
+import { ForcePasswordChange } from '@/components/force-password-change';
 
 
 // Views
@@ -945,6 +946,18 @@ function AppContent() {
       </div>
     </div>
     
+    {!!currentUser?.mustChangePassword && (
+        <ForcePasswordChange
+            userId={currentUser.id}
+            onChanged={() => {
+                setCurrentUser(prev => prev ? { ...prev, mustChangePassword: false } : prev);
+                setEmployees(prev => prev.map(e => e.id === currentUser.id ? { ...e, mustChangePassword: false } : e));
+                toast({ title: 'Password Updated' });
+            }}
+            onLogout={handleLogout}
+        />
+    )}
+
     <TeamEditor
         isOpen={isEditorOpen}
         setIsOpen={setIsEditorOpen}

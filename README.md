@@ -198,6 +198,11 @@ service user (`User=onduty` above); the app logs `Upload directory: <path>` at s
 (`sudo mv uploads /var/lib/onduty/ && sudo chown -R onduty:onduty /var/lib/onduty`). Back up
 `local.db` and this folder together.
 
+**Password resets:** Admin → Users → *Reset Password* can email a temporary password or a one-time reset
+link. A password set by someone else must be changed at next sign-in. Email links (including the public
+"Forgot password" page) use `APP_URL`, or `NEXTAUTH_URL` if unset, so set it to the address users
+actually open. SMTP must be configured.
+
 **Automatic report sending:** Reports → *Automatic Sending* (admin) schedules the Attendance Sheet,
 Regular Work Schedule and Work Extension Summary to be emailed as the same Excel files the Reports
 screen produces. The scheduler runs inside the app (checks every minute, logs `[report-scheduler]`),

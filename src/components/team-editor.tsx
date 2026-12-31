@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
+import { useSession } from 'next-auth/react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { Button } from '@/components/ui/button';
@@ -94,6 +95,8 @@ type TeamEditorProps = {
 
 export function TeamEditor({ isOpen, setIsOpen, employee, onSave, isPasswordResetMode = false, context = 'manager', groups, setGroups, employees, shiftTemplates, smtpSettings }: TeamEditorProps) {
     const { toast } = useToast();
+    const { data: session } = useSession();
+    const isOwnPassword = !!employee?.id && employee.id === session?.user?.id;
     const [positions] = useState(() => [...new Set(employees.map(e => e.position).filter(Boolean))]);
     const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
     const [signaturePreview, setSignaturePreview] = useState<string | null>(null);
@@ -230,28 +233,37 @@ export function TeamEditor({ isOpen, setIsOpen, employee, onSave, isPasswordRese
     setIsSaving(true);
     try {
         const { updatePassword } = await import('@/app/employee-actions');
-        const result = await updatePassword(employee.id, pwValue);
+        const emailUser = !isOwnPassword && sendEmailAfterReset;
+        const result = await updatePassword(employee.id, pwValue, { emailUser, origin: window.location.origin });
         if (result.success) {
-            // Optionally email the new password
-            if (sendEmailAfterReset && smtpSettings && employee.email) {
-                try {
-                    const { sendEmail } = await import('@/app/actions');
-                    await sendEmail({
-                        to: employee.email,
-                        subject: 'Your OnDuty Password Has Been Reset',
-                        htmlBody: `<p>Hello ${employee.firstName},</p><p>Your OnDuty password has been reset by an administrator.</p><p><strong>New Password:</strong> ${pwValue}</p><p>Please log in and change your password as soon as possible.</p>`,
-                    }, smtpSettings);
-                } catch {
-                    toast({ variant: 'destructive', title: 'Email Failed', description: 'Password was updated but the notification email could not be sent.' });
-                }
-            }
             setPwValue('');
             setPwConfirm('');
             setSendEmailAfterReset(false);
             setIsOpen(false);
-            toast({ title: 'Password Updated', description: 'The password has been changed successfully.' });
+            if (result.emailError) {
+                toast({ variant: 'destructive', title: 'Password changed, email NOT sent', description: `${result.emailError} Give the user the password another way.` });
+            } else {
+                toast({ title: 'Password Updated', description: emailUser ? `Temporary password emailed to ${employee.email}.` : 'The password has been changed successfully.' });
+            }
         } else {
             setPwError(result.error || 'Failed to update password.');
+        }
+    } finally {
+        setIsSaving(false);
+    }
+  };
+
+  const handleSendResetLink = async () => {
+    if (!employee?.id) return;
+    setIsSaving(true);
+    try {
+        const { adminSendResetLink } = await import('@/app/actions');
+        const result = await adminSendResetLink(employee.id, window.location.origin);
+        if (result.success) {
+            setIsOpen(false);
+            toast({ title: 'Reset Link Sent', description: `${employee.email} can set a new password using the link (valid 24 hours).` });
+        } else {
+            setPwError(result.error || 'Failed to send the reset link.');
         }
     } finally {
         setIsSaving(false);
@@ -358,7 +370,7 @@ export function TeamEditor({ isOpen, setIsOpen, employee, onSave, isPasswordRese
                             </ul>
                         </div>
                     )}
-                    {smtpSettings?.host && employee?.email && (
+                    {!isOwnPassword && smtpSettings?.host && employee?.email && (
                         <div className="flex items-center gap-2 p-3 border rounded-md bg-muted/30">
                             <Checkbox
                                 id="send-email-reset"
@@ -368,10 +380,19 @@ export function TeamEditor({ isOpen, setIsOpen, employee, onSave, isPasswordRese
                             />
                             <label htmlFor="send-email-reset" className="text-sm cursor-pointer flex items-center gap-1.5">
                                 <Mail className="h-3.5 w-3.5 text-muted-foreground" />
-                                Email new password to <span className="font-medium">{employee.email}</span>
+                                Email temporary password to <span className="font-medium">{employee.email}</span>
                             </label>
                         </div>
                     )}
+                    {!isOwnPassword && smtpSettings?.host && employee?.email && (
+                        <div className="flex items-center justify-between gap-3 p-3 border rounded-md">
+                            <p className="text-xs text-muted-foreground">Or let the user set it themselves. No password is sent by email.</p>
+                            <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={handleSendResetLink} disabled={isSaving}>
+                                <Mail className="mr-1.5 h-3.5 w-3.5" />Send reset link
+                            </Button>
+                        </div>
+                    )}
+                    {!isOwnPassword && <p className="text-xs text-muted-foreground">A password you set here is temporary: the user must change it at next sign-in.</p>}
                     {pwError && <p className="text-sm text-destructive">{pwError}</p>}
                     <DialogFooter className="pt-2">
                         <Button type="button" variant="ghost" onClick={() => setIsOpen(false)} disabled={isSaving}>Cancel</Button>

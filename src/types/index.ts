@@ -36,6 +36,7 @@ export type Employee = {
   workScheduleType?: '8h-paid' | '8h-unpaid' | '10h-paid' | '10h-unpaid';
   defaultShiftTemplateId?: string | null;
   department?: string;
+  mustChangePassword?: boolean | number;
 };
 
 export type Shift = {

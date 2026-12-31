@@ -10,7 +10,6 @@ import { useToast } from '@/hooks/use-toast';
 import { LayoutGrid, Mail, CheckCircle } from 'lucide-react';
 import { sendPasswordResetLink } from '@/app/actions';
 import Link from 'next/link';
-import { getData } from '@/lib/db-actions';
 
 export default function ForgotPasswordPage() {
   const { toast } = useToast();
@@ -21,18 +20,7 @@ export default function ForgotPasswordPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     startTransition(async () => {
-        const {data} = await getData(); // We need SMTP settings
-        if (!data?.smtpSettings) {
-            toast({
-                variant: 'destructive',
-                title: 'Action Failed',
-                description: 'SMTP settings are not configured. Cannot send email.',
-            });
-            return;
-        }
-
-        const origin = window.location.origin;
-        const result = await sendPasswordResetLink(email, origin, data.smtpSettings);
+        const result = await sendPasswordResetLink(email);
 
         if (result.success) {
             setEmailSent(true);

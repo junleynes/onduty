@@ -71,7 +71,7 @@ export async function getData() {
                position, role, "group", birthDate, startDate, loadAllocation,
                visibility, lastPromotionDate, reportsTo, gender, employeeClassification,
                personnelNumber, avlAllotted, avlBeginningBalance, workScheduleType,
-               defaultShiftTemplateId, department
+               defaultShiftTemplateId, department, mustChangePassword
         FROM employees
     `).all() as any[];
 
@@ -546,7 +546,7 @@ export async function saveAllData({
 
         // ── SMTP: upsert ──────────────────────────────────────────────────────
         if (smtpSettings && smtpSettings.host) {
-            db.prepare(`INSERT INTO smtp_settings (id, host, port, secure, user, pass, fromEmail, fromName) VALUES (1, @host, @port, @secure, @user, @pass, @fromEmail, @fromName) ON CONFLICT(id) DO UPDATE SET host=excluded.host, port=excluded.port, secure=excluded.secure, user=excluded.user, pass=excluded.pass, fromEmail=excluded.fromEmail, fromName=excluded.fromName`)
+            db.prepare(`INSERT INTO smtp_settings (id, host, port, secure, user, pass, fromEmail, fromName) VALUES (1, @host, @port, @secure, @user, @pass, @fromEmail, @fromName) ON CONFLICT(id) DO UPDATE SET host=excluded.host, port=excluded.port, secure=excluded.secure, user=excluded.user, pass=COALESCE(excluded.pass, smtp_settings.pass), fromEmail=excluded.fromEmail, fromName=excluded.fromName`)
               .run({ host: smtpSettings.host, port: smtpSettings.port, secure: smtpSettings.secure ? 1 : 0, user: smtpSettings.user || null, pass: smtpSettings.pass || null, fromEmail: smtpSettings.fromEmail, fromName: smtpSettings.fromName });
         }
 
