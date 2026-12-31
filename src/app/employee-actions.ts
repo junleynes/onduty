@@ -7,6 +7,7 @@ import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
 import { saveAvatar, saveSignature, readAvatar, readSignature } from '@/lib/file-storage';
 import { requireAuth, requireAdmin, requireManager } from '@/lib/auth-guard';
+import { getActor, checkEmployeeUpdate } from '@/lib/employee-permissions';
 import { writeAuditLog } from '@/app/actions';
 const employeeSchema = z.object({
   id: z.string().optional(),
@@ -72,6 +73,13 @@ export async function addEmployee(employeeData: Partial<Employee>): Promise<{ su
     }
     
     const data = validation.data;
+
+    try {
+        const actor = await getActor();
+        if (actor.role !== 'admin' && data.role && data.role !== 'member') {
+            return { success: false, error: 'Only an administrator can create managers or administrators.' };
+        }
+    } catch (e) { return { success: false, error: (e as Error).message }; }
 
     if (!await isEmailUnique(data.email)) {
         return { success: false, error: 'Another user is already using this email address.' };
@@ -269,7 +277,13 @@ export async function updateEmployee(employeeData: Partial<Employee>): Promise<{
             return { success: false, error: 'Employee not found.' };
         }
         
-        const updatedEmployee = { ...existingEmployee, ...data };
+        const changes: Record<string, any> = { ...data };
+        const actor = await getActor();
+        const allowed = checkEmployeeUpdate(actor, existingEmployee as any, changes);
+        if (allowed.error) return { success: false, error: allowed.error };
+        for (const field of allowed.ignore) { delete changes[field]; delete (data as any)[field]; }
+
+        const updatedEmployee = { ...existingEmployee, ...changes } as any;
 
         if (data.password && data.password.trim() !== '') {
             updatedEmployee.password = await bcrypt.hash(data.password, 10);
@@ -297,7 +311,6 @@ export async function updateEmployee(employeeData: Partial<Employee>): Promise<{
 
         // A password typed into the Edit dialog for someone else is also temporary.
         if (data.password && data.password.trim() !== '') {
-            const actor = await requireAuth();
             db!.prepare('UPDATE employees SET mustChangePassword = ? WHERE id = ?').run(actor.id === data.id ? 0 : 1, data.id);
         }
 
@@ -352,7 +365,7 @@ export async function updateEmployee(employeeData: Partial<Employee>): Promise<{
             birthDate: updatedEmployee.birthDate ? new Date(updatedEmployee.birthDate).toISOString() : null,
             startDate: updatedEmployee.startDate ? new Date(updatedEmployee.startDate).toISOString() : null,
             signature: updatedEmployee.signature || null,
-            visibility: JSON.stringify(updatedEmployee.visibility || {}),
+            visibility: typeof updatedEmployee.visibility === 'string' ? updatedEmployee.visibility : JSON.stringify(updatedEmployee.visibility || {}),
             lastPromotionDate: updatedEmployee.lastPromotionDate ? new Date(updatedEmployee.lastPromotionDate).toISOString() : null,
             reportsTo: updatedEmployee.reportsTo || null,
             gender: updatedEmployee.gender || null,
@@ -363,7 +376,11 @@ export async function updateEmployee(employeeData: Partial<Employee>): Promise<{
         });
 
         await writeAuditLog({ action: 'employee.update', targetType: 'employee', targetId: updatedEmployee.id, targetName: `${updatedEmployee.firstName} ${updatedEmployee.lastName}` });
-        return { success: true, employee: updatedEmployee };
+        // Never send the hash back; leave ignored fields as the browser already has them.
+        const result = { ...updatedEmployee };
+        for (const field of ['password', ...allowed.ignore]) delete result[field];
+        if (typeof result.visibility === 'string') delete result.visibility;
+        return { success: true, employee: result };
 
     } catch (error) {
         console.error('Failed to update employee:', error);
