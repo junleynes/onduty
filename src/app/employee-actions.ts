@@ -220,8 +220,8 @@ export async function updatePassword(
 
         const target = db.prepare('SELECT id, firstName, lastName, email FROM employees WHERE id = ?').get(employeeId) as any;
         try {
-            const { logAudit } = await import('@/app/actions');
-            await logAudit({ action: isSelf ? 'password.changed' : 'password.admin_reset', targetType: 'employee', targetId: employeeId, targetName: `${target.firstName} ${target.lastName}`, detail: isSelf ? 'User changed own password' : 'Admin reset password for employee' });
+            const { writeAuditLog } = await import('@/app/actions');
+            await writeAuditLog({ action: isSelf ? 'password.changed' : 'password.admin_reset', targetType: 'employee', targetId: employeeId, targetName: `${target.firstName} ${target.lastName}`, detail: isSelf ? 'User changed own password' : 'Admin reset password for employee' });
         } catch { /* never block */ }
 
         if (options.emailUser && !isSelf) {
