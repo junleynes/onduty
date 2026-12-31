@@ -1,6 +1,7 @@
 
 'use server';
 
+import { getActor } from '@/lib/employee-permissions';
 import { getDb } from './db';
 import type { Employee, Shift, Leave, Note, Holiday, Task, CommunicationAllowance, SmtpSettings, AppVisibility, TardyRecord, RolePermissions, NavItemKey, FaqItem, PreferredAvl } from '@/types';
 import { readAvatar, readSignature, ensureUploadDirs, resolveTemplateValue } from '@/lib/file-storage';
@@ -323,7 +324,10 @@ export async function saveAllData({
   preferredAvl: PreferredAvl[];
   avlLocks: Record<string, boolean>;
 }): Promise<{ success: boolean; error?: string }> {
-  try { await requireAuth(); } catch (e) { return { success: false, error: (e as Error).message }; }
+  // Autosave is called by every signed-in browser, so privileged data is gated by role here.
+  let actor;
+  try { actor = await getActor(); } catch (e) { return { success: false, error: (e as Error).message }; }
+  const isAdmin = actor.role === 'admin';
   const db = getDb();
   
   const saveTransaction = db.transaction(() => {
@@ -331,7 +335,7 @@ export async function saveAllData({
         const allDbEmployeeIds = new Set(db.prepare('SELECT id FROM employees').all().map((r: any) => r.id));
         const employeeIdsInState = new Set(employees.map(e => e.id));
         const employeesToDelete = [...allDbEmployeeIds].filter(id => !employeeIdsInState.has(id) && id !== 'emp-admin-01');
-        if (employeesToDelete.length > 0) {
+        if (isAdmin && employeesToDelete.length > 0) {
             db.prepare(`DELETE FROM employees WHERE id IN (${employeesToDelete.map(() => '?').join(',')})`).run(...employeesToDelete);
         }
         // Upsert all non-binary employee fields. avatar and signature are stripped
@@ -360,7 +364,16 @@ export async function saveAllData({
                 department=excluded.department
                 -- avatar and signature intentionally excluded: preserved from DB, updated by dedicated actions
         `);
-        for (const e of employees) {
+        // Non-admins cannot add, delete or edit people through autosave (profile edits go through
+        // updateEmployee, which checks permissions). Managers may save load and AVL balances.
+        if (actor.role === 'manager') {
+            const balanceStmt = db.prepare(`UPDATE employees SET loadAllocation = @loadAllocation, avlAllotted = @avlAllotted,
+                avlBeginningBalance = @avlBeginningBalance WHERE id = @id`);
+            for (const e of employees) {
+                balanceStmt.run({ id: e.id, loadAllocation: e.loadAllocation || 0, avlAllotted: e.avlAllotted || 0, avlBeginningBalance: e.avlBeginningBalance || 0 });
+            }
+        }
+        for (const e of isAdmin ? employees : []) {
             empUpsertStmt.run({
                 id: e.id, employeeNumber: e.employeeNumber || null,
                 firstName: e.firstName, lastName: e.lastName, middleInitial: e.middleInitial || null,
@@ -545,7 +558,7 @@ export async function saveAllData({
         }
 
         // ── SMTP: upsert ──────────────────────────────────────────────────────
-        if (smtpSettings && smtpSettings.host) {
+        if (isAdmin && smtpSettings && smtpSettings.host) {
             db.prepare(`INSERT INTO smtp_settings (id, host, port, secure, user, pass, fromEmail, fromName) VALUES (1, @host, @port, @secure, @user, @pass, @fromEmail, @fromName) ON CONFLICT(id) DO UPDATE SET host=excluded.host, port=excluded.port, secure=excluded.secure, user=excluded.user, pass=COALESCE(excluded.pass, smtp_settings.pass), fromEmail=excluded.fromEmail, fromName=excluded.fromName`)
               .run({ host: smtpSettings.host, port: smtpSettings.port, secure: smtpSettings.secure ? 1 : 0, user: smtpSettings.user || null, pass: smtpSettings.pass || null, fromEmail: smtpSettings.fromEmail, fromName: smtpSettings.fromName });
         }
@@ -562,7 +575,7 @@ export async function saveAllData({
 
         // ── Permissions: upsert ───────────────────────────────────────────────
         const permStmt = db.prepare('INSERT INTO permissions (role, allowed_views) VALUES (@role, @allowed_views) ON CONFLICT(role) DO UPDATE SET allowed_views=excluded.allowed_views');
-        for (const [role, allowed_views] of Object.entries(permissions)) { permStmt.run({ role, allowed_views: JSON.stringify(allowed_views) }); }
+        for (const [role, allowed_views] of Object.entries(isAdmin ? permissions : {})) { permStmt.run({ role, allowed_views: JSON.stringify(allowed_views) }); }
 
         // ── Preferred AVL: upsert ─────────────────────────────────────────────
         const dbAvlIds = new Set(db.prepare('SELECT id FROM preferred_avl').all().map((r: any) => r.id));

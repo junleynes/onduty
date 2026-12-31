@@ -12,6 +12,7 @@ import { isSameDay } from 'date-fns';
 import { requireAuth, requireAdmin, requireManager } from '@/lib/auth-guard';
 import { getFullName } from '@/lib/utils';
 import { configuredBaseUrl, emailResetLink } from '@/lib/password-emails';
+import { getActor } from '@/lib/employee-permissions';
 import { SCHEDULABLE_REPORT_TYPES, DEFAULT_SEND_TIME, isValidSendTime, isValidEmail, resolveScheduleDateRange } from '@/lib/report-schedule-utils';
 import {
     saveTemplate as saveTemplateFile, readTemplate, templateExists,
@@ -139,29 +140,35 @@ export async function sendEmail(
     { to, subject, htmlBody, attachments, fromName, fromEmail }: { to: string, subject: string, htmlBody: string, attachments?: Attachment[], fromName?: string, fromEmail?: string },
     smtpSettings: SmtpSettings
 ) {
-    if (!smtpSettings.fromEmail || !smtpSettings.fromName) {
+    // Signed-in users only. The SMTP server comes from the database: otherwise a caller could
+    // name their own server and receive the saved SMTP password. Admins may test unsaved settings.
+    let actor;
+    try { actor = await getActor(); } catch (e) { return { success: false, error: (e as Error).message }; }
+    const saved = getDb()!.prepare('SELECT * FROM smtp_settings WHERE id = 1').get() as any;
+
+    const useForm = actor.role === 'admin' && !!smtpSettings?.host;
+    const config = useForm ? smtpSettings : saved;
+    if (!config?.fromEmail || !config?.fromName) {
         return { success: false, error: 'SMTP settings (From Email and From Name) are not configured.' };
     }
-    if (!smtpSettings.host || !smtpSettings.port || !smtpSettings.user) {
+    if (!config.host || !config.port || !config.user) {
         return { success: false, error: 'SMTP connection settings (Host, Port, User) are not fully configured.' };
     }
-
-    // Always read SMTP password fresh from DB server-side — never trust client-supplied value
-    const { getDb } = await import('@/lib/db');
-    const dbSmtp = getDb().prepare('SELECT pass FROM smtp_settings WHERE id = 1').get() as any;
-    const smtpPass = dbSmtp?.pass;
+    // The saved password is only ever sent to the saved server and account.
+    const sameServer = !!saved && config.host === saved.host && Number(config.port) === Number(saved.port) && config.user === saved.user;
+    const smtpPass = (useForm && (config as any).pass) || (sameServer ? saved.pass : null);
     if (!smtpPass) {
-        return { success: false, error: 'SMTP password is not configured.' };
+        return { success: false, error: sameServer ? 'SMTP password is not configured.' : 'Enter the SMTP password to test a different server or account.' };
     }
 
-    const isSecure = smtpSettings.port === 465 || smtpSettings.secure;
+    const isSecure = Number(config.port) === 465 || !!config.secure;
 
     const transporter = nodemailer.createTransport({
-        host: smtpSettings.host,
-        port: Number(smtpSettings.port),
+        host: config.host,
+        port: Number(config.port),
         secure: isSecure,
         auth: {
-            user: smtpSettings.user,
+            user: config.user,
             pass: smtpPass,
         },
         tls: {
@@ -175,7 +182,7 @@ export async function sendEmail(
 
     try {
         await transporter.sendMail({
-            from: `"${fromName || smtpSettings.fromName}" <${fromEmail || smtpSettings.fromEmail}>`,
+            from: `"${fromName || config.fromName}" <${fromEmail || config.fromEmail}>`,
             to: to,
             subject: subject,
             html: htmlBody,
