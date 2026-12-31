@@ -81,7 +81,7 @@ export function EmailScheduleDialog({ isOpen, setIsOpen, currentUser, employees,
             <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                     <DialogTitle>Email Schedule</DialogTitle>
-                    <DialogDescription>Uses your uploaded report template. Week and month follow the date shown on the schedule.</DialogDescription>
+                    <DialogDescription>Excel uses your report template; PDF is a plain table. Week and month follow the date shown on the schedule.</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
                     {isAdmin && (
@@ -125,7 +125,7 @@ export function EmailScheduleDialog({ isOpen, setIsOpen, currentUser, employees,
                                 <SelectItem value="second-half">16–end: {label('second-half')}</SelectItem>
                             </SelectContent>
                         </Select>
-                        {reportType === 'attendance' && <p className="text-xs text-muted-foreground">One full Monday–Sunday sheet for each week the period touches.</p>}
+                        {reportType === 'attendance' && fileFormat === 'xlsx' && <p className="text-xs text-muted-foreground">One full Monday–Sunday sheet for each week the period touches.</p>}
                     </div>
                     <div className="space-y-1">
                         <Label htmlFor="schedule-email-to">To</Label>

@@ -205,9 +205,7 @@ actually open. SMTP must be configured.
 
 **Emailing the schedule:** managers and admins get an *Email* button on the Schedule screen: Work
 Schedule or Attendance Sheet, as Excel or PDF, for the viewed week, the 1st–15th or the 16th–end of the
-month. PDF needs LibreOffice on the server:
-`sudo apt install libreoffice-calc fonts-crosextra-carlito` (Carlito stands in for Calibri).
-Set `SOFFICE_PATH` if `soffice` is not on the service's PATH.
+month. Excel uses the uploaded templates; PDF is a plain table drawn by the app.
 
 **Automatic report sending:** Reports → *Automatic Sending* (admin) schedules the Attendance Sheet,
 Regular Work Schedule and Work Extension Summary to be emailed as the same Excel files the Reports

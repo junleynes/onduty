@@ -42,6 +42,8 @@ export type WorkScheduleRowData = {
     unpaidbreak_end: string;
     paidbreak_start: string;
     paidbreak_end: string;
+    /** Leave type or "HOLIDAY" on days not worked. Not used by the Excel template. */
+    absence?: string;
 };
 
 export type WorkExtensionRowData = {
@@ -168,6 +170,7 @@ export function buildWorkScheduleRows(ds: ReportDataset, group: string | null | 
             let paidbreak_start = '';
             let paidbreak_end = '';
             let day_status = '';
+            let absence: string | undefined;
 
             if (dayData.shift && !dayData.shift.isDayOff && !dayData.shift.isHolidayOff) {
                 const label = dayData.shift.label?.toUpperCase() || '';
@@ -182,6 +185,7 @@ export function buildWorkScheduleRows(ds: ReportDataset, group: string | null | 
                 paidbreak_end = !dayData.shift.isUnpaidBreak ? dayData.shift.breakEndTime || '' : '';
             } else if (dayData.holiday || dayData.shift?.isHolidayOff) {
                 day_status = ''; // Blank for holidays
+                absence = dayData.leave ? dayData.leave.type.toUpperCase() : 'HOLIDAY';
                 schedule_start = templateSched.schedule_start;
                 schedule_end = templateSched.schedule_end;
                 unpaidbreak_start = templateSched.unpaidbreak_start;
@@ -190,6 +194,7 @@ export function buildWorkScheduleRows(ds: ReportDataset, group: string | null | 
                 paidbreak_end = templateSched.paidbreak_end;
             } else if (dayData.leave) {
                 day_status = '';
+                absence = dayData.leave.type.toUpperCase();
                 schedule_start = templateSched.schedule_start;
                 schedule_end = templateSched.schedule_end;
                 unpaidbreak_start = templateSched.unpaidbreak_start;
@@ -210,6 +215,7 @@ export function buildWorkScheduleRows(ds: ReportDataset, group: string | null | 
                 unpaidbreak_end,
                 paidbreak_start,
                 paidbreak_end,
+                absence,
             });
         });
     });
