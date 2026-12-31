@@ -400,7 +400,27 @@ export async function buildAttendanceXlsx(data: ReportData, templateBase64: stri
         });
     }
 
+    // Blank the rows the template has but this group does not use.
+    worksheet.eachRow((row) => {
+        row.eachCell((cell) => {
+            if (typeof cell.value === 'string') {
+                const cleaned = cell.value.replace(/{{(employee|group|position|schedule)_\d+(_\d+)?}}/g, '');
+                if (cleaned !== cell.value) cell.value = cleaned;
+            }
+        });
+    });
+
     return Buffer.from(await workbook.xlsx.writeBuffer());
+}
+
+/** Number of employee rows ({{employee_N}}) an attendance template provides. */
+export async function countAttendanceSlots(templateBase64: string): Promise<number> {
+    const workbook = await loadTemplateWorkbook(templateBase64);
+    let slots = 0;
+    workbook.worksheets[0]?.eachRow(row => row.eachCell(cell => {
+        for (const m of String(cell.value ?? '').matchAll(/{{employee_(\d+)}}/g)) slots = Math.max(slots, Number(m[1]));
+    }));
+    return slots;
 }
 
 export const attendanceFileName = (group: string | null | undefined, range: DateSpan) =>

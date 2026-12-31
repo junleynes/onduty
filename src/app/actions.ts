@@ -813,7 +813,7 @@ export async function adminSendResetLink(employeeId: string, origin: string): Pr
         const employee = getDb()!.prepare('SELECT id, firstName, email FROM employees WHERE id = ?').get(employeeId) as any;
         if (!employee?.email) return { success: false, error: 'This user has no email address.' };
         await emailResetLink(employee, configuredBaseUrl() ?? origin, 24);
-        try { await logAudit({ action: 'password.reset_link_sent', targetType: 'employee', targetId: employeeId, targetName: employee.firstName, detail: 'Admin emailed a password reset link' }); } catch { /* never block */ }
+        try { await writeAuditLog({ action: 'password.reset_link_sent', targetType: 'employee', targetId: employeeId, targetName: employee.firstName, detail: 'Admin emailed a password reset link' }); } catch { /* never block */ }
         return { success: true };
     } catch (error) {
         return { success: false, error: (error as Error).message };

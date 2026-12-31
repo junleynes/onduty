@@ -6,7 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import type { Employee, Shift, Leave, Notification, Note, Holiday, Task, SmtpSettings } from '@/types';
 import { Avatar, AvatarFallback, AvatarImage } from './ui/avatar';
 import { Button } from './ui/button';
-import { PlusCircle, ChevronLeft, ChevronRight, Calendar as CalendarIcon, Copy, CircleSlash, UserX, Download, Settings, Save, Send, ChevronsUpDown, Users, Clock, Briefcase, GripVertical, Trash2, FileSpreadsheet, Settings2, Upload, AlertTriangle, Palmtree, Clipboard, ClipboardPaste, CheckSquare, Square, Search } from 'lucide-react';
+import { Mail, PlusCircle, ChevronLeft, ChevronRight, Calendar as CalendarIcon, Copy, CircleSlash, UserX, Download, Settings, Save, Send, ChevronsUpDown, Users, Clock, Briefcase, GripVertical, Trash2, FileSpreadsheet, Settings2, Upload, AlertTriangle, Palmtree, Clipboard, ClipboardPaste, CheckSquare, Square, Search } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Calendar } from '@/components/ui/calendar';
@@ -24,6 +24,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { ScheduleImporter } from './schedule-importer';
 import { GoogleSheetSyncDialog } from './google-sheet-sync-dialog';
 import { CoverageGapDialog } from './coverage-gap-dialog';
+import { EmailScheduleDialog } from './email-schedule-dialog';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from './ui/alert-dialog';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog';
 import { DatePicker } from './ui/date-picker';
@@ -64,6 +65,7 @@ export default function ScheduleView({ employees, shifts, setShifts, leave, setL
   const visibleEmployees = useMemo(() => employees.filter(e => e.visibility?.schedule !== false), [employees]);
 
   const [currentDate, setCurrentDate] = useState(new Date());
+  const [isEmailOpen, setIsEmailOpen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('week');
   const [isShiftEditorOpen, setIsShiftEditorOpen] = useState(false);
   const [editingShift, setEditingShift] = useState<Shift | Partial<Shift> | null>(null);
@@ -875,6 +877,13 @@ export default function ScheduleView({ employees, shifts, setShifts, leave, setL
                     </DropdownMenuContent>
                 </DropdownMenu>
 
+                {(currentUser?.role === 'manager' || currentUser?.role === 'admin') && (
+                    <Button variant="outline" onClick={() => setIsEmailOpen(true)}>
+                        <Mail className="mr-2 h-4 w-4" />
+                        Email
+                    </Button>
+                )}
+
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild><Button variant="outline">Actions<ChevronsUpDown className="ml-2 h-4 w-4" /></Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-56">
@@ -1021,6 +1030,9 @@ export default function ScheduleView({ employees, shifts, setShifts, leave, setL
         }}
       />
 
+      {currentUser && !isReadOnly && (
+          <EmailScheduleDialog isOpen={isEmailOpen} setIsOpen={setIsEmailOpen} currentUser={currentUser} employees={employees} shifts={shifts} viewedDate={currentDate} />
+      )}
       <CoverageGapDialog
         isOpen={isCoverageGapOpen}
         setIsOpen={setIsCoverageGapOpen}
