@@ -1,13 +1,13 @@
 'use server';
 
 /** Manual "email this schedule" from the Schedule screen (managers and admins). */
-import { eachWeekOfInterval, endOfWeek } from 'date-fns';
+import { eachDayOfInterval, eachWeekOfInterval, endOfWeek } from 'date-fns';
 import { getDb } from '@/lib/db';
 import { getActor } from '@/lib/employee-permissions';
 import { readTemplate } from '@/lib/file-storage';
 import { loadReportDataset } from '@/lib/report-data';
 import { sendSystemEmail, type MailAttachment } from '@/lib/mailer';
-import { xlsxToPdf } from '@/lib/xlsx-to-pdf';
+import { attendancePdf, workSchedulePdf } from '@/lib/schedule-pdf';
 import {
     attendanceFileName, buildAttendanceData, buildAttendanceXlsx, countAttendanceSlots,
     buildWorkScheduleRows, buildWorkScheduleXlsx, workScheduleFileName, type DateSpan,
@@ -48,36 +48,34 @@ export async function emailSchedule(input: ScheduleEmailInput): Promise<{ succes
 
         const isAttendance = input.reportType === 'attendance';
         const label = REPORT_TYPE_LABELS[input.reportType];
-        const template = readTemplate(isAttendance ? 'attendanceSheetTemplate' : 'workScheduleTemplate');
-        if (!template) return { success: false, error: `No ${label} template has been uploaded (Templates screen).` };
-
         const data = loadReportDataset();
         if (!data.employees.some(e => e.group === group)) return { success: false, error: `Group "${group}" has no employees.` };
         if (!input.includeDrafts) data.shifts = data.shifts.filter(s => s.status !== 'draft');
 
-        const sheets: { name: string; content: Buffer }[] = [];
-        if (isAttendance) {
-            const slots = await countAttendanceSlots(template);
-            const people = data.employees.filter(e => e.group === group).length;
-            if (people > slots) {
-                return { success: false, error: `The Attendance Sheet template has ${slots} employee rows but ${group} has ${people}. Add rows ({{employee_${slots + 1}}} onward) to the template and upload it again.` };
-            }
-            // The template has 7 day columns: one full Monday–Sunday sheet per week of the period.
-            for (const monday of eachWeekOfInterval({ start: range.from, end: range.to }, { weekStartsOn: 1 })) {
-                const week: DateSpan = { from: monday, to: endOfWeek(monday, { weekStartsOn: 1 }) };
-                const content = await buildAttendanceXlsx(buildAttendanceData(data, group, week), template, week, group);
-                sheets.push({ name: attendanceFileName(group, week), content });
-            }
-        } else {
-            const content = await buildWorkScheduleXlsx(buildWorkScheduleRows(data, group, range), template, range);
-            sheets.push({ name: `${group} - ${workScheduleFileName(range)}`, content });
-        }
-
         const attachments: MailAttachment[] = [];
-        for (const sheet of sheets) {
-            attachments.push(input.format === 'pdf'
-                ? { filename: sheet.name.replace(/\.xlsx$/, '.pdf'), content: await xlsxToPdf(sheet.content) }
-                : { filename: sheet.name, content: sheet.content });
+        if (input.format === 'pdf') {
+            // Plain table drawn by the app: exact dates, no template and no row limit.
+            const rangeLabel = formatRangeLabel(range);
+            attachments.push(isAttendance
+                ? { filename: attendanceFileName(group, range).replace(/\.xlsx$/, '.pdf'), content: await attendancePdf(buildAttendanceData(data, group, range), eachDayOfInterval({ start: range.from, end: range.to }), group, rangeLabel) }
+                : { filename: `${group} - ${workScheduleFileName(range)}`.replace(/\.xlsx$/, '.pdf'), content: await workSchedulePdf(buildWorkScheduleRows(data, group, range), group, rangeLabel) });
+        } else {
+            const template = readTemplate(isAttendance ? 'attendanceSheetTemplate' : 'workScheduleTemplate');
+            if (!template) return { success: false, error: `No ${label} Excel template has been uploaded (Templates screen).` };
+            if (isAttendance) {
+                const slots = await countAttendanceSlots(template);
+                const people = data.employees.filter(e => e.group === group).length;
+                if (people > slots) {
+                    return { success: false, error: `The Attendance Sheet template has ${slots} employee rows but ${group} has ${people}. Add rows ({{employee_${slots + 1}}} onward) to the template, or send as PDF.` };
+                }
+                // The template has 7 day columns: one full Monday–Sunday sheet per week of the period.
+                for (const monday of eachWeekOfInterval({ start: range.from, end: range.to }, { weekStartsOn: 1 })) {
+                    const week: DateSpan = { from: monday, to: endOfWeek(monday, { weekStartsOn: 1 }) };
+                    attachments.push({ filename: attendanceFileName(group, week), content: await buildAttendanceXlsx(buildAttendanceData(data, group, week), template, week, group) });
+                }
+            } else {
+                attachments.push({ filename: `${group} - ${workScheduleFileName(range)}`, content: await buildWorkScheduleXlsx(buildWorkScheduleRows(data, group, range), template, range) });
+            }
         }
 
         const period = formatRangeLabel(range);
